@@ -1,11 +1,36 @@
 package io.jadu.emojicannon.presenatation
 
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -18,10 +43,17 @@ import androidx.compose.ui.unit.sp
 import io.github.alexzhirkevich.qrose.rememberQrCodePainter
 import io.jadu.emojicannon.model.GameState
 import io.jadu.emojicannon.model.ServerMessage
-import io.jadu.emojicannon.shared.resources.*
-import io.ktor.client.*
-import io.ktor.client.plugins.websocket.*
-import io.ktor.websocket.*
+import io.jadu.emojicannon.shared.resources.Res
+import io.jadu.emojicannon.shared.resources.confident
+import io.jadu.emojicannon.shared.resources.happy_emoji_2
+import io.jadu.emojicannon.shared.resources.noidea
+import io.jadu.emojicannon.shared.resources.stressed
+import io.jadu.emojicannon.shared.resources.uncertain
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.plugins.websocket.ws
+import io.ktor.websocket.Frame
+import io.ktor.websocket.readText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.Json
@@ -29,10 +61,12 @@ import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 import kotlin.random.Random
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
 private data class FlyingEmoji(val id: Long, val teamEmoji: String, val xFraction: Float)
 private var emojiIdCounter = 0L
+
+private data class ParsedUrl(val host: String, val port: Int, val secure: Boolean)
+
+//Helpers
 
 private fun emojiResource(teamEmoji: String): DrawableResource = when (teamEmoji) {
     "confident" -> Res.drawable.confident
@@ -42,8 +76,7 @@ private fun emojiResource(teamEmoji: String): DrawableResource = when (teamEmoji
     else        -> Res.drawable.uncertain
 }
 
-/** Parses host / port / secure from a URL like "https://abc.ngrok-free.app". */
-private data class ParsedUrl(val host: String, val port: Int, val secure: Boolean)
+/** Extracts host, port, and TLS flag from a URL such as "https://abc.ngrok-free.app". */
 private fun parseUrl(url: String): ParsedUrl? {
     if (url.isBlank()) return null
     val secure = url.startsWith("https") || url.startsWith("wss")
@@ -51,13 +84,10 @@ private fun parseUrl(url: String): ParsedUrl? {
         .removePrefix("https://").removePrefix("http://")
         .removePrefix("wss://").removePrefix("ws://")
         .trimEnd('/')
-        .substringBefore("/")   // strip any path
+        .substringBefore("/")
     if (host.isBlank()) return null
-    val port = if (secure) 443 else 80
-    return ParsedUrl(host, port, secure)
+    return ParsedUrl(host, port = if (secure) 443 else 80, secure)
 }
-
-// ── Root composable ───────────────────────────────────────────────────────────
 
 @Composable
 fun PresentationApp() {
@@ -71,8 +101,6 @@ fun PresentationApp() {
 
     val client = remember { HttpClient { install(WebSockets) } }
     val json   = remember { Json { ignoreUnknownKeys = true } }
-
-    // Re-connect to /screen whenever the presenter changes the ngrok URL
     val parsed = remember(ngrokUrl) { parseUrl(ngrokUrl) }
 
     LaunchedEffect(parsed) {
@@ -80,7 +108,7 @@ fun PresentationApp() {
             screenStatus = "Paste your ngrok URL above to connect"
             return@LaunchedEffect
         }
-        val scheme = if (parsed.secure) "wss" else "ws"
+        val scheme     = if (parsed.secure) "wss" else "ws"
         val portSuffix = when {
             parsed.secure  && parsed.port == 443 -> ""
             !parsed.secure && parsed.port == 80  -> ""
@@ -98,9 +126,9 @@ fun PresentationApp() {
                         when (val msg = json.decodeFromString<ServerMessage>(frame.readText())) {
                             is ServerMessage.State    -> gameState = msg.gameState
                             is ServerMessage.Reaction -> flyingEmojis = flyingEmojis + FlyingEmoji(
-                                id = emojiIdCounter++,
-                                teamEmoji = msg.emoji,
-                                xFraction = Random.nextFloat() * 0.8f + 0.1f
+                                id         = emojiIdCounter++,
+                                teamEmoji  = msg.emoji,
+                                xFraction  = Random.nextFloat() * 0.8f + 0.1f
                             )
                         }
                     }
@@ -111,7 +139,6 @@ fun PresentationApp() {
         }
     }
 
-    // Countdown timer
     LaunchedEffect(isRunning) {
         if (isRunning) {
             while (timeLeft > 0) { delay(1000L); timeLeft-- }
@@ -130,12 +157,16 @@ fun PresentationApp() {
             ) {
                 when {
                     !isRunning && !isOver -> PreGameScreen(
-                        ngrokUrl      = ngrokUrl,
-                        onUrlChange   = { ngrokUrl = it },
-                        screenStatus  = screenStatus,
-                        onStart       = { isRunning = true; timeLeft = 60 }
+                        ngrokUrl     = ngrokUrl,
+                        onUrlChange  = { ngrokUrl = it },
+                        screenStatus = screenStatus,
+                        onStart      = { isRunning = true; timeLeft = 60 }
                     )
-                    isRunning -> GameRunningScreen(timeLeft, gameState)
+                    isRunning -> GameRunningScreen(
+                        timeLeft = timeLeft,
+                        gameState = gameState,
+                        onCancel  = { isRunning = false; timeLeft = 60; flyingEmojis = emptyList() }
+                    )
                     isOver    -> GameOverScreen(gameState) { isOver = false; timeLeft = 60 }
                 }
             }
@@ -150,7 +181,7 @@ fun PresentationApp() {
     }
 }
 
-// ── Pre-game ──────────────────────────────────────────────────────────────────
+//Pre-game screen
 
 @Composable
 private fun PreGameScreen(
@@ -162,17 +193,15 @@ private fun PreGameScreen(
     Text("Emoji Battle 🎯", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color.White)
     Spacer(Modifier.height(8.dp))
 
-    // Server status badge
     val statusColor = when {
-        screenStatus.startsWith("●")  -> Color(0xFF4CAF50)
-        screenStatus.startsWith("⚠")  -> Color.Red
+        screenStatus.startsWith("●")          -> Color(0xFF4CAF50)
+        screenStatus.startsWith("⚠")          -> Color.Red
         screenStatus.startsWith("Connecting") -> Color(0xFFFFA500)
-        else -> Color.Gray
+        else                                  -> Color.Gray
     }
     Text(screenStatus, fontSize = 12.sp, color = statusColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
     Spacer(Modifier.height(20.dp))
 
-    // QR Code
     Surface(shape = RoundedCornerShape(20.dp), color = Color.White, modifier = Modifier.size(200.dp)) {
         if (ngrokUrl.isNotBlank()) {
             Image(
@@ -196,19 +225,19 @@ private fun PreGameScreen(
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor  = Color.White,
+            focusedBorderColor   = Color.White,
             unfocusedBorderColor = Color.Gray,
-            focusedTextColor    = Color.White,
-            unfocusedTextColor  = Color.White
+            focusedTextColor     = Color.White,
+            unfocusedTextColor   = Color.White
         )
     )
     Spacer(Modifier.height(24.dp))
 
     Button(
-        onClick = onStart,
+        onClick  = onStart,
         modifier = Modifier.fillMaxWidth().height(52.dp),
-        shape = RoundedCornerShape(14.dp),
-        enabled = screenStatus.startsWith("●")
+        shape    = RoundedCornerShape(14.dp),
+        enabled  = screenStatus.startsWith("●")
     ) {
         Text("START 60s BATTLE", fontSize = 18.sp, fontWeight = FontWeight.Bold)
     }
@@ -218,41 +247,62 @@ private fun PreGameScreen(
     }
 }
 
-// ── Running ───────────────────────────────────────────────────────────────────
+// Game running screen
 
 @Composable
-private fun GameRunningScreen(timeLeft: Int, gameState: GameState) {
-    Text(
-        text = "00:${timeLeft.toString().padStart(2, '0')}",
-        fontSize = 88.sp,
-        fontWeight = FontWeight.Bold,
-        color = if (timeLeft <= 10) Color.Red else Color.White
-    )
-    Spacer(Modifier.height(20.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        Column(horizontalAlignment = Alignment.Start, modifier = Modifier.weight(1f)) {
-            Text("Top Emojis", fontSize = 16.sp, color = Color(0xFF888888), fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-            gameState.topEmojis.take(5).forEach { rank ->
-                Text("${rank.emoji}  ${rank.score}", fontSize = 22.sp, color = Color.White,
-                    modifier = Modifier.padding(vertical = 2.dp))
+private fun GameRunningScreen(timeLeft: Int, gameState: GameState, onCancel: () -> Unit) {
+    Column(
+        modifier            = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text       = "00:${timeLeft.toString().padStart(2, '0')}",
+            fontSize   = 88.sp,
+            fontWeight = FontWeight.Bold,
+            color      = if (timeLeft <= 10) Color.Red else Color.White
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Column(horizontalAlignment = Alignment.Start, modifier = Modifier.weight(1f)) {
+                Text("Top Emojis", fontSize = 16.sp, color = Color(0xFF888888), fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                gameState.topEmojis.take(5).forEach { rank ->
+                    Text(
+                        text     = "${rank.emoji}  ${rank.score}",
+                        fontSize = 22.sp,
+                        color    = Color.White,
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.Start, modifier = Modifier.weight(1f)) {
+                Text("Top Tappers", fontSize = 16.sp, color = Color(0xFF888888), fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                gameState.topPlayers.forEachIndexed { i, rank ->
+                    Text(
+                        text     = "${i + 1}. ${rank.name}  ${rank.totalTaps}",
+                        fontSize = 22.sp,
+                        color    = if (i == 0) Color(0xFFFFD700) else Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+                }
             }
         }
-        Column(horizontalAlignment = Alignment.Start, modifier = Modifier.weight(1f)) {
-            Text("Top Tappers", fontSize = 16.sp, color = Color(0xFF888888), fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-            gameState.topPlayers.forEachIndexed { i, rank ->
-                Text("${i + 1}. ${rank.name}  ${rank.totalTaps}",
-                    fontSize = 22.sp,
-                    color = if (i == 0) Color(0xFFFFD700) else Color.White,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(vertical = 2.dp))
-            }
+        Spacer(Modifier.weight(1f))
+        Button(
+            onClick  = onCancel,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape    = RoundedCornerShape(14.dp),
+            colors   = ButtonDefaults.buttonColors(containerColor = Color(0xFF2A2A2A))
+        ) {
+            Text("Cancel", fontSize = 16.sp, color = Color(0xFFCCCCCC))
         }
     }
 }
 
-// ── Game over ─────────────────────────────────────────────────────────────────
+// Game over screen
 
 @Composable
 private fun GameOverScreen(gameState: GameState, onPlayAgain: () -> Unit) {
@@ -273,12 +323,16 @@ private fun GameOverScreen(gameState: GameState, onPlayAgain: () -> Unit) {
         Text("${champ.totalTaps} taps", fontSize = 18.sp, color = Color.Gray)
     }
     Spacer(Modifier.height(36.dp))
-    Button(onClick = onPlayAgain, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp)) {
+    Button(
+        onClick  = onPlayAgain,
+        modifier = Modifier.fillMaxWidth().height(52.dp),
+        shape    = RoundedCornerShape(14.dp)
+    ) {
         Text("Play Again", fontSize = 18.sp)
     }
 }
 
-// ── Flying emoji overlay ──────────────────────────────────────────────────────
+// Flying emoji overlay
 
 @Composable
 private fun FlyingEmojiLayer(reactions: List<FlyingEmoji>, onExpired: (Long) -> Unit) {
@@ -298,14 +352,14 @@ private fun FlyingEmojiItem(r: FlyingEmoji, screenW: Float, screenH: Float, onEx
         progress.animateTo(1f, tween(2200, easing = LinearEasing))
         onExpired()
     }
-    val xDp    = (r.xFraction * (screenW - 72f)).dp
-    val yDp    = (screenH * (1f - progress.value) - 72f).dp
-    val alpha  = if (progress.value < 0.65f) 1f else 1f - ((progress.value - 0.65f) / 0.35f)
+    val xDp   = (r.xFraction * (screenW - 72f)).dp
+    val yDp   = (screenH * (1f - progress.value) - 72f).dp
+    val alpha = if (progress.value < 0.65f) 1f else 1f - ((progress.value - 0.65f) / 0.35f)
 
     Image(
-        painter = painterResource(emojiResource(r.teamEmoji)),
+        painter           = painterResource(emojiResource(r.teamEmoji)),
         contentDescription = null,
-        modifier = Modifier
+        modifier           = Modifier
             .size(72.dp)
             .offset(x = xDp, y = yDp)
             .alpha(alpha.coerceIn(0f, 1f))
